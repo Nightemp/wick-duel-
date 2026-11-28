@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Wick Duel</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#f3e6c8}
+#app{position:fixed;inset:0;margin:auto;height:100%;width:min(100vw,56.25vh);overflow:hidden;touch-action:none}
+canvas{display:block;width:100%;height:100%}
+.ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(20,10,0,.74);text-align:center;padding:24px;z-index:5}
+.hide{display:none!important}
+h1{font-size:40px;margin:0;letter-spacing:3px;color:#e8b04a;text-shadow:0 3px 0 #000}
+.sub{opacity:.85;font-size:14px}
+button{font:inherit;font-size:18px;padding:14px 22px;width:100%;max-width:300px;border:2px solid #e8b04a;background:#2a1a08;color:#f3e6c8;border-radius:10px}
+button:active{background:#e8b04a;color:#000}
+#hud{position:absolute;inset:0;pointer-events:none}
+#top{position:absolute;top:10px;width:100%;text-align:center;font-size:12px;opacity:.9;text-shadow:0 1px 3px #000}
+#msg{position:absolute;top:16%;width:100%;text-align:center;font-size:46px;font-weight:800;color:#fff;text-shadow:0 3px 8px #000}
+#cross{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid rgba(255,255,255,.85);border-radius:50%}
+#cross::after{content:"";position:absolute;left:11px;top:11px;width:2px;height:2px;background:#f33;border-radius:50%;box-shadow:0 0 0 1px #f33}
+#vig{position:absolute;inset:0;background:radial-gradient(transparent 35%,rgba(170,0,0,.9));opacity:0}
+#man{position:absolute;left:16px;bottom:30px;width:40px;height:78px;transform:scale(1.3);transform-origin:left bottom}
+#man div{position:absolute;border:1px solid #000;border-radius:3px}
+#fire{position:absolute;right:18px;bottom:30px;width:96px;height:96px;border-radius:50%;background:#a01010;border:3px solid #ffb0a0;font-size:15px;padding:0;pointer-events:auto;color:#fff}
+#fire:active{background:#f33}
+#ads{position:absolute;right:128px;bottom:44px;width:72px;height:72px;border-radius:50%;font-size:12px;padding:0;pointer-events:auto}
+</style></head><body>
+<div id="app">
+  <div id="hud" class="hide">
+    <div id="top"></div><div id="cross"></div><div id="msg"></div><div id="vig"></div><div id="man"></div>
+    <button id="ads">ПРИЦЕЛ</button>
+    <button id="fire">ОГОНЬ</button>
+  </div>
+  <div id="menu" class="ov">
+    <h1>WICK DUEL</h1>
+    <div class="sub">Дикий Запад · дуэль на башнях 1 на 1 · глушители</div>
+    <div class="sub">🟢 Онлайн: <b class="on">–</b> · Сыграно дуэлей: <b class="pl">–</b></div>
+    <button data-bot="easy">Бот · лёгкий</button>
+    <button data-bot="normal">Бот · средний</button>
+    <button data-bot="hard">Бот · сложный</button>
+    <button id="online">Онлайн 1×1</button>
+  </div>
+  <div id="wait" class="ov hide"><h1 style="font-size:28px">Поиск соперника…</h1><div class="sub">🟢 Онлайн: <b class="on">–</b></div><button id="cancel">Отмена</button></div>
+  <div id="over" class="ov hide"><h1 id="rtitle"></h1><div class="sub" id="rnote"></div><button id="again">Ещё раз</button><button id="tomenu">В меню</button></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+// правила встроены прямо сюда, чтобы index.html работал и без отдельного rules.js (копия public/rules.js)
+const MAXHP={head:2,torso:4,lArm:2,rArm:2,lLeg:3,rLeg:3},WT={head:1,torso:4,lArm:2,rArm:2,lLeg:2,rLeg:2},COOLDOWN=450;
+const DIFF={easy:{d:[2.4,3.8],acc:.30},normal:{d:[1.5,2.6],acc:.50},hard:{d:[.9,1.6],acc:.72}};
+const newBody=()=>({...MAXHP}),isDead=b=>b.head<=0||b.torso<=0,canShoot=b=>b.lArm>0||b.rArm>0,hit=(b,p)=>{if(b[p]>0)b[p]--};
+function rollPart(){let r=Math.random()*13;for(const[k,w]of Object.entries(WT)){r-=w;if(r<=0)return k}return'torso'}
+
+const $=id=>document.getElementById(id), rnd=(a,b)=>a+Math.random()*(b-a), clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const tg=window.Telegram?.WebApp;
+['ready','expand','lockOrientation','disableVerticalSwipes','requestFullscreen'].forEach(f=>{try{tg?.[f]?.()}catch{}});
+const app=$('app');
+
+// ---------- сцена ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+app.insertBefore(renderer.domElement,app.firstChild);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0xe9b277);scene.fog=new THREE.Fog(0xe9b277,20,90);
+const camera=new THREE.PerspectiveCamera(62,9/16,.05,120);camera.rotation.order='YXZ';scene.add(camera);
+function resize(){const w=app.clientWidth,h=app.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+scene.add(new THREE.HemisphereLight(0xfff0d0,0x8a6a40,1.1));
+const sun=new THREE.DirectionalLight(0xffd9a0,1.6);sun.position.set(-5,8,4);scene.add(sun);
+const M=c=>new THREE.MeshStandardMaterial({color:c,roughness:.9});
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(160,160),M(0xc9a36a));ground.rotation.x=-Math.PI/2;scene.add(ground);
+const woods=[0x7a5230,0x8b6038,0x6a4426,0x93693f];
+for(let i=0;i<6;i++)for(const s of[-1,1]){
+  const h=3+Math.random()*2.5,w=4+Math.random()*1.5,z=-4-i*6.5;
+  const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,5.5),M(woods[(i+(s>0?1:0))%4]));b.position.set(s*(5.2+w/2),h/2,z);scene.add(b);
+  const p=new THREE.Mesh(new THREE.BoxGeometry(2.2,.25,5.5),M(0x5a3a1c));p.position.set(s*4.1,.9,z);scene.add(p);
+}
+for(let i=0;i<5;i++){const m=new THREE.Mesh(new THREE.ConeGeometry(10,12,5),M(0xb5683a));m.position.set(-40+i*20,6,-85);scene.add(m)}
+for(let i=0;i<4;i++){const c=new THREE.Mesh(new THREE.CylinderGeometry(.18,.22,1.6,8),M(0x4f7a3a));c.position.set(i%2?-3:3,.8,-3-i*5);scene.add(c)}
+
+// ---------- башни ----------
+const TOWER=6,FZ=-10;
+const floorAt=(x,z)=>Math.abs(x)<1.6&&(Math.abs(z)<1.6||Math.abs(z-FZ)<1.6)?TOWER:0;
+function tower(z){
+  const wd=M(0x6b4a2a),dk=M(0x4a3219);
+  const a=(w,h,d,x,y,zz,m=wd)=>{const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);b.position.set(x,y,z+zz);scene.add(b)};
+  for(const sx of[-1,1])for(const sz of[-1,1])a(.28,TOWER,.28,sx*1.35,TOWER/2,sz*1.35,dk);
+  for(const y of[2,4]){for(const sz of[-1,1])a(2.7,.14,.14,0,y,sz*1.35);for(const sx of[-1,1])a(.14,.14,2.7,sx*1.35,y,0)}
+  a(3.3,.3,3.3,0,TOWER-.15,0);
+  for(const sx of[-1,1]){a(.08,.9,.08,sx*1.55,TOWER+.45,-1.4,dk);a(.08,.9,.08,sx*1.55,TOWER+.45,1.4,dk);a(.06,.06,2.9,sx*1.55,TOWER+.85,0,dk)}
+}
+tower(0);tower(FZ);
+
+// ---------- кровь, обломки, звук ----------
+const bg=new THREE.SphereGeometry(.025,6,4),bm=new THREE.MeshBasicMaterial({color:0x8a0303});
+const drops=[],debris=[];
+function blood(pos,n,sp=1){
+  for(let i=0;i<n;i++){const m=new THREE.Mesh(bg,bm);m.position.copy(pos);scene.add(m);
+    drops.push({m,v:new THREE.Vector3((Math.random()-.5)*2*sp,Math.random()*2.5*sp,(Math.random()-.2)*2.5*sp),on:false})}
+  while(drops.length>300)scene.remove(drops.shift().m);
+}
+let AC;
+function pfft(v=.3){try{AC=AC||new AudioContext();AC.resume();const n=AC.sampleRate*.12,b=AC.createBuffer(1,n,AC.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*(1-i/n)**3;const s=AC.createBufferSource();s.buffer=b;const g=AC.createGain();g.gain.value=v;s.connect(g).connect(AC.destination);s.start()}catch{}}
+const flash=m=>{m.visible=true;setTimeout(()=>m.visible=false,60)};
+
+// ---------- враг: тело из частей ----------
+let foe;
+const MG=(c,m=.5,r=.35)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:m});
+// Desert Eagle с глушителем. box(w,h,l, сторона,высота,вперёд, мат), cyl(r,длина, сторона,высота,вперёд, мат)
+function deagle(box,cyl){
+  const g=MG(0x26272b),s=MG(0x111113,.3,.5),c=MG(0x8d9096,.8,.3);
+  box(.032,.05,.27, 0,.06,.135,g);            // затвор
+  box(.03,.034,.24, 0,.02,.13,s);             // рамка
+  box(.034,.12,.055, 0,-.05,.015,s);          // рукоять
+  box(.03,.014,.05, 0,-.115,.02,g);           // магазин
+  box(.008,.008,.07, 0,-.03,.095,s);box(.008,.04,.008, 0,-.01,.13,s); // спусковая скоба
+  box(.01,.016,.014, 0,.092,-.006,g);         // курок
+  box(.009,.012,.01, -.0095,.093,.01,g);box(.009,.012,.01, .0095,.093,.01,g); // целик
+  box(.006,.016,.008, 0,.093,.255,g);         // мушка
+  cyl(.011,.03, 0,.05,.285,c);                // адаптер
+  cyl(.017,.17, 0,.05,.37,s);                 // глушитель
+}
+function makeFoe(){
+  const g=new THREE.Group(),pick=[],piv={};
+  const blk=M(0x0b0b0d),jk=M(0x16161a),skin=M(0xd8a47e),wht=M(0xf4f4f4),hair=M(0x1c1410),shoe=MG(0x050505,.3,.3);
+  const add=(geo,mat,x,y,z,par,part)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);par.add(m);if(part){m.userData.part=part;pick.push(m)}return m};
+  const cap=(r,l)=>new THREE.CapsuleGeometry(r,l,4,10);
+  // торс: таз, грудь в пиджаке, плечи, рубашка, галстук, лацканы
+  add(new THREE.BoxGeometry(.34,.2,.22),blk,0,.98,0,g,'torso');
+  add(new THREE.BoxGeometry(.42,.42,.24),jk,0,1.27,0,g,'torso');
+  add(new THREE.BoxGeometry(.5,.1,.25),jk,0,1.5,0,g,'torso');
+  add(new THREE.BoxGeometry(.13,.34,.02),wht,0,1.3,.121,g);
+  add(new THREE.BoxGeometry(.035,.3,.02),blk,0,1.27,.133,g);
+  for(const sd of[-1,1]){const l=add(new THREE.BoxGeometry(.07,.36,.02),blk,sd*.1,1.28,.128,g);l.rotation.z=-sd*.18}
+  // шея и голова
+  add(new THREE.CylinderGeometry(.05,.055,.1,10),skin,0,1.58,0,g,'head');
+  const head=add(new THREE.SphereGeometry(.105,18,14),skin,0,1.72,0,g,'head');head.scale.set(.92,1.18,1.05);
+  add(new THREE.SphereGeometry(.112,16,10,0,6.283,0,1.75),hair,0,.015,-.005,head);
+  add(new THREE.BoxGeometry(.2,.12,.07),hair,0,-.02,-.085,head);
+  add(new THREE.BoxGeometry(.13,.06,.03),hair,0,-.075,.098,head);
+  add(new THREE.BoxGeometry(.02,.04,.03),skin,0,-.01,.105,head);
+  for(const sd of[-1,1]){add(new THREE.BoxGeometry(.02,.008,.01),blk,sd*.04,.025,.1,head);add(new THREE.SphereGeometry(.02,6,6),skin,sd*.097,0,0,head)}
+  // ноги: бедро, голень, ботинок
+  for(const[k,x]of[['lLeg',-.1],['rLeg',.1]]){
+    const p=new THREE.Group();p.position.set(x,.92,0);g.add(p);piv[k]=p;
+    add(cap(.09,.3),blk,0,-.24,0,p,k);add(cap(.07,.34),blk,0,-.68,0,p,k);
+    add(new THREE.BoxGeometry(.11,.07,.27),shoe,0,-.88,.05,p);
+  }
+  // руки: плечо, предплечье, манжета, кисть, дигл
+  for(const[k,x]of[['lArm',-.28],['rArm',.28]]){
+    const p=new THREE.Group();p.position.set(x,1.46,0);g.add(p);piv[k]=p;
+    add(cap(.055,.22),jk,0,-.17,0,p,k);add(cap(.045,.2),jk,0,-.45,0,p,k);
+    add(new THREE.CylinderGeometry(.048,.048,.025,10),wht,0,-.585,0,p);
+    add(new THREE.SphereGeometry(.05,10,8),skin,0,-.65,0,p);
+    const fy=-.66,fz=.05;
+    deagle((w,h,l,x2,u,f,m)=>add(new THREE.BoxGeometry(w,l,h),m,x2,fy-f,u+fz,p),
+           (r,l,x2,u,f,m)=>add(new THREE.CylinderGeometry(r,r,l,10),m,x2,fy-f,u+fz,p));
+    p.userData.flash=add(new THREE.SphereGeometry(.05,8,6),new THREE.MeshBasicMaterial({color:0xffd24a}),0,fy-.47,fz+.05,p);p.userData.flash.visible=false;
+  }
+  scene.add(g);g.position.set(0,TOWER,FZ);
+  return{g,pick,piv,prev:{...MAXHP},lost:{},dead:false,aiming:false,ty:0,rz:0,stag:0,vel:new THREE.Vector3()};
+}
+const partPos=p=>{const m=foe.pick.find(x=>x.userData.part===p)||foe.g;const v=new THREE.Vector3();m.getWorldPosition(v);v.z+=.12;return v};
+function wound(p){
+  const m=foe.pick.find(x=>x.userData.part===p);if(!m)return;
+  m.geometry.computeBoundingBox();const bb=m.geometry.boundingBox,sz=bb.getSize(new THREE.Vector3()),sph=m.geometry.type==='SphereGeometry',f=sph?.35:.8;
+  const d=new THREE.Mesh(new THREE.SphereGeometry(.03,8,6),bm);
+  d.position.set(rnd(-.5,.5)*sz.x*f,rnd(-.5,.5)*sz.y*f,bb.max.z*(sph?.9:1)+.003);d.scale.z=.3;m.add(d);
+}
+function detach(k){
+  const p=foe.piv[k];foe.lost[k]=true;foe.pick=foe.pick.filter(m=>m.userData.part!==k);foe.piv[k]=null;
+  const wp=new THREE.Vector3();p.getWorldPosition(wp);blood(wp,35,1.3);
+  scene.attach(p);debris.push({m:p,v:new THREE.Vector3(rnd(-1,1),rnd(2,4),rnd(1.5,2.5)),w:new THREE.Vector3(rnd(-8,8),0,rnd(-10,10)),done:false});
+}
+function setFoeBody(b){
+  for(const p in b){
+    if(b[p]<foe.prev[p]){wound(p);blood(partPos(p),12);foe.stag=Math.min(.3,foe.stag+.12)}
+    if(b[p]<=0&&/Arm|Leg/.test(p)&&!foe.lost[p])detach(p);
+    foe.prev[p]=b[p];
+  }
+  const ll=b.lLeg<=0,n=(b.lLeg<=0?1:0)+(b.rLeg<=0?1:0);
+  foe.ty=n==2?-.85:n==1?-.06:0;foe.rz=n==1?(ll?-.2:.2):0;
+  if(isDead(b)&&!foe.dead){foe.dead=true;foe.vel.set(rnd(-.5,.5),1.2,-rnd(2,3.2))}
+}
+function foeShoot(){
+  const k=foe.piv.rArm?'rArm':foe.piv.lArm?'lArm':null;if(!k)return;
+  foe.piv[k].rotation.x=-1.85;flash(foe.piv[k].userData.flash);pfft(.2);
+}
+
+// ---------- моё оружие: Desert Eagle (вид от первого лица) ----------
+const myGun=new THREE.Group();camera.add(myGun);
+{const sk=M(0x0b0b0d),wh=M(0xf4f4f4),skn=M(0xd8a47e);
+ const box=(w,h,l,x,u,f,m)=>{const q=new THREE.Mesh(new THREE.BoxGeometry(w,h,l),m);q.position.set(x,u,-f);myGun.add(q);return q};
+ const cyl=(r,l,x,u,f,m)=>{const q=new THREE.Mesh(new THREE.CylinderGeometry(r,r,l,12),m);q.rotation.x=Math.PI/2;q.position.set(x,u,-f);myGun.add(q);return q};
+ deagle(box,cyl);
+ box(.07,.07,.3, 0,-.03,-.2,sk);box(.082,.082,.025, 0,-.03,-.045,wh);box(.046,.1,.08, 0,-.05,.015,skn);
+ var myFlash=new THREE.Mesh(new THREE.SphereGeometry(.04,8,6),new THREE.MeshBasicMaterial({color:0xffd24a}));myFlash.position.set(0,.05,-.48);myFlash.visible=false;myGun.add(myFlash);}
+myGun.position.set(.12,-.15,-.22);
+
+// ---------- состояние ----------
+let adsOn=false,ads=0,hipX=.12,me,foeB,mode,diff,state='menu',goAt=0,nextFire=0,botNext=0,ws,you=0,kick=0,vig=0,shake=0,camY=1.6,camRoll=0,tgtY=1.6,tgtRoll=0,meDead=false,yaw=0,pitch=-.03,msgT;
+const showMsg=(t,ms)=>{$('msg').textContent=t;clearTimeout(msgT);if(ms)msgT=setTimeout(()=>$('msg').textContent='',ms)};
+const show=(id,on)=>$(id).classList.toggle('hide',!on);
+
+// манекен моего тела
+const MAN={head:[13,0,14,14],torso:[8,16,24,28],lArm:[0,16,8,28],rArm:[32,16,8,28],lLeg:[9,46,10,30],rLeg:[21,46,10,30]},manEl={};
+for(const k in MAN){const d=document.createElement('div');const[x,y,w,h]=MAN[k];Object.assign(d.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});$('man').append(d);manEl[k]=d}
+function applyMe(){
+  for(const k in manEl){const r=me[k]/MAXHP[k];manEl[k].style.background=r>0?`hsl(${r*110},80%,45%)`:'transparent';manEl[k].style.borderStyle=r>0?'solid':'dashed'}
+  myGun.visible=canShoot(me);hipX=me.rArm>0?.12:-.12;
+  const n=(me.lLeg<=0?1:0)+(me.rLeg<=0?1:0);tgtY=n==2?.7:n==1?1.25:1.6;tgtRoll=n==1?.12:0;
+  if(isDead(me))meDead=true;
+}
+function onMeHit(){vig=1;shake=1}
+
+function reset(){
+  if(foe)scene.remove(foe.g);
+  [...debris,...drops].forEach(d=>scene.remove(d.m));debris.length=0;drops.length=0;
+  foe=makeFoe();me=newBody();foeB=newBody();meDead=false;yaw=0;pitch=-.03;camY=1.6;camRoll=0;kick=0;vig=0;adsOn=false;$('ads').style.background='#2a1a08';$('ads').style.color='#f3e6c8';applyMe();
+}
+function begin(ms){
+  reset();state='count';goAt=performance.now()+ms;
+  ['menu','wait','over'].forEach(i=>show(i,false));show('hud',true);
+}
+function startBot(d){mode='bot';diff=d;begin(3000)}
+function goOnline(){
+  mode='online';state='wait';show('menu',false);show('over',false);show('wait',true);
+  const tryFind=()=>{if(state!=='wait')return;if(ws?.readyState===1)ws.send(JSON.stringify({t:'find'}));else setTimeout(tryFind,500)};tryFind();
+}
+function toMenu(){state='menu';['hud','wait','over'].forEach(i=>show(i,false));show('menu',true)}
+function end(res,note=''){
+  if(state==='over'||state==='menu')return;state='over';
+  if(mode==='bot')fetch('/played',{method:'POST'}).catch(()=>{});
+  setTimeout(()=>{$('rtitle').textContent={win:'ПОБЕДА',lose:'ТЫ УБИТ',draw:'НИЧЬЯ'}[res];$('rnote').textContent=note;show('over',true)},1400);
+}
+function afterBodies(){
+  if(isDead(foeB))return end('win');
+  if(isDead(me))return end('lose');
+  if(!canShoot(me)&&!canShoot(foeB))end('draw','Оба остались без рук');
+}
+
+// ---------- стрельба ----------
+const ray=new THREE.Raycaster();
+function fire(){
+  if(state==='count'){return}
+  if(state!=='fight'||!canShoot(me))return;
+  const now=performance.now();if(now<nextFire)return;
+  nextFire=now+(me.lArm>0&&me.rArm>0?COOLDOWN:850);
+  kick=1;flash(myFlash);pfft();
+  const j=adsOn?.004:.05;ray.setFromCamera(new THREE.Vector2(rnd(-j,j),rnd(-j,j)),camera);
+  const h=ray.intersectObjects(foe.pick,false)[0],part=h?h.object.userData.part:null;
+  if(mode==='online')ws?.send(JSON.stringify({t:'shoot',part}));
+  else if(part){hit(foeB,part);setFoeBody(foeB);afterBodies()}
+}
+$('fire').addEventListener('pointerdown',e=>{e.preventDefault();fire()});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();fire()}if(e.code==='KeyZ')toggleAds()});
+function toggleAds(){adsOn=!adsOn;$('ads').style.background=adsOn?'#e8b04a':'#2a1a08';$('ads').style.color=adsOn?'#000':'#f3e6c8'}
+$('ads').addEventListener('pointerdown',e=>{e.preventDefault();toggleAds()});
+
+// прицеливание перетаскиванием
+let drag=null;
+app.addEventListener('pointerdown',e=>{if(e.target.closest('button')||state==='menu')return;drag={x:e.clientX,y:e.clientY};app.setPointerCapture(e.pointerId)});
+app.addEventListener('pointermove',e=>{if(!drag)return;
+  const sn=.003*(adsOn?.5:1);yaw=clamp(yaw-(e.clientX-drag.x)*sn,-.3,.3);pitch=clamp(pitch-(e.clientY-drag.y)*sn,-.25,.2);drag={x:e.clientX,y:e.clientY}});
+addEventListener('pointerup',()=>drag=null);
+
+// ---------- сеть ----------
+function setStats(o,p){document.querySelectorAll('.on').forEach(e=>e.textContent=o);if(p!=null)document.querySelectorAll('.pl').forEach(e=>e.textContent=p);
+  $('top').textContent=`🟢 онлайн: ${o} · сыграно: ${p??'–'}`}
+function connect(){
+  if(ws)return;
+  if(!/^https?:$/.test(location.protocol)){return} // открыт как файл: онлайна нет, боты работают
+  try{ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host)}catch{ws=null;return}
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.t==='stats')setStats(m.online,m.played);
+    else if(m.t==='start'){you=m.you;begin(m.go)}
+    else if(m.t==='shot'){
+      me=m.body[you];foeB=m.body[1-you];setFoeBody(foeB);
+      if(m.by!==you){foeShoot();if(m.part)onMeHit()}
+      applyMe();
+    }
+    else if(m.t==='end')end(m.winner===you?'win':m.winner===-1?'draw':'lose');
+  };
+  ws.onclose=()=>{ws=null;setTimeout(connect,3000);
+    if(mode==='online'){if(state==='fight'||state==='count')end('lose','Связь потеряна');else if(state==='wait')toMenu()}};
+}
+try{connect()}catch{}
+fetch('/stats').then(r=>r.json()).then(s=>setStats(s.online,s.played)).catch(()=>{});
+
+// ---------- меню ----------
+document.querySelectorAll('[data-bot]').forEach(b=>b.onclick=()=>startBot(b.dataset.bot));
+$('online').onclick=goOnline;
+$('cancel').onclick=()=>{ws?.send(JSON.stringify({t:'cancel'}));toMenu()};
+$('again').onclick=()=>mode==='bot'?startBot(diff):goOnline();
+$('tomenu').onclick=toMenu;
+
+// ---------- цикл ----------
+let last=performance.now();
+function update(dt,now){
+  const t=now/1000;
+  if(state==='count'){
+    const rem=goAt-now,tx=rem>2000?'3':rem>1000?'2':rem>0?'1':'';
+    if($('msg').textContent!==tx&&rem>0)$('msg').textContent=tx;
+    if(rem<=0){state='fight';foe.aiming=true;showMsg('ОГОНЬ!',800);botNext=now+(mode==='bot'?rnd(...DIFF[diff].d)*1000:0)}
+  }
+  if(state==='fight'&&mode==='bot'&&now>=botNext&&canShoot(foeB)){
+    const arms=(foeB.lArm>0?1:0)+(foeB.rArm>0?1:0),legs=(foeB.lLeg<=0||foeB.rLeg<=0);
+    botNext=now+rnd(...DIFF[diff].d)*1000*(arms==1?1.5:1);
+    foeShoot();
+    if(Math.random()<DIFF[diff].acc*(legs?.8:1)*(arms==1?.8:1)){hit(me,rollPart());onMeHit();applyMe()}
+    afterBodies();
+  }
+  // враг
+  const g=foe.g,k=Math.min(1,dt*5);
+  foe.stag*=Math.pow(.02,dt);
+  if(!foe.dead){
+    g.position.y+=(TOWER+foe.ty-g.position.y)*k;g.rotation.z+=(foe.rz-g.rotation.z)*k;g.rotation.x=-foe.stag;
+  }else{ // мёртвое тело: импульс пули, гравитация, трение, падение с башни
+    const v=foe.vel,p=g.position;v.y-=9.8*dt;p.addScaledVector(v,dt);
+    const fl=floorAt(p.x,p.z);
+    if(p.y<=fl){p.y=fl;if(v.y<-2)v.y*=-.25;else v.y=0;const f=Math.pow(.35,dt);v.x*=f;v.z*=f}
+    g.rotation.x+=(-1.5-g.rotation.x)*Math.min(1,dt*(p.y>fl+.05?2:6));
+  }
+  const aimK=foe.piv.rArm?'rArm':foe.piv.lArm?'lArm':null;
+  for(const a of['lArm','rArm'])if(foe.piv[a]){const tr=(foe.aiming&&!foe.dead&&a===aimK)?-1.5:.05;foe.piv[a].rotation.x+=(tr-foe.piv[a].rotation.x)*Math.min(1,dt*12)}
+  for(const d of debris){if(d.done)continue;
+    d.v.y-=9.8*dt;const p=d.m.position;p.addScaledVector(d.v,dt);d.m.rotation.x+=d.w.x*dt;d.m.rotation.z+=d.w.z*dt;
+    if(Math.random()<.3)blood(p,1,.2);
+    const fl=floorAt(p.x,p.z)+.1;
+    if(p.y<fl){p.y=fl;if(d.v.y<-1.2){d.v.y*=-.35;d.v.x*=.6;d.v.z*=.6;d.w.multiplyScalar(.6)}else{d.v.set(0,0,0);d.m.rotation.set(0,rnd(0,3),Math.PI/2);d.done=true}}}
+  for(const d of drops){if(d.on)continue;d.v.y-=9.8*dt;const p=d.m.position;p.addScaledVector(d.v,dt);const fl=floorAt(p.x,p.z)+.01;
+    if(p.y<fl){p.y=fl;d.on=true;d.m.scale.set(2.5,.2,2.5)}}
+  // камера
+  const n=(me.lLeg<=0?1:0)+(me.rLeg<=0?1:0);
+  const ty=meDead?.25:tgtY,tr=meDead?1.2:tgtRoll;
+  camY+=(ty-camY)*Math.min(1,dt*4);camRoll+=(tr-camRoll)*Math.min(1,dt*4);
+  ads+=((adsOn?1:0)-ads)*Math.min(1,dt*10);
+  const wob=.003*(1+n*2)*(1-.4*ads),sh=shake*.02;
+  camera.position.set(0,TOWER+camY+Math.sin(t*1.7)*.004,0);
+  camera.rotation.set(pitch+Math.sin(t*1.1)*wob+rnd(-sh,sh),yaw+Math.sin(t*1.3)*wob+rnd(-sh,sh),camRoll);
+  shake*=.9;vig*=.94;$('vig').style.opacity=meDead?.8:vig;
+  camera.fov=62-28*ads;camera.updateProjectionMatrix();
+  $('cross').style.borderColor=`rgba(255,255,255,${.85*(1-ads)})`;
+  kick*=.85;myGun.position.set(hipX*(1-ads),-.15+.049*ads,-.22+.02*ads+kick*.06);myGun.rotation.x=kick*.12;
+}
+function loop(now){requestAnimationFrame(loop);const dt=Math.min(.05,(now-last)/1000);last=now;update(dt,now);renderer.render(scene,camera)}
+reset();requestAnimationFrame(loop);
+</script></body></html>
